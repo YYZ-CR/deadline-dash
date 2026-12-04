@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deadline Dash</title>
+<style>
+  :root { --page: #FAF9F5; --ink: #141413; --muted: #6B6A64; --game: #1F1E1D; --clay: #D97757; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; }
+  h1 { margin: 0; font-size: 32px; letter-spacing: -0.5px; }
+  canvas { width: min(800px, 100%); aspect-ratio: 8 / 5; background: var(--game); border-radius: 16px; display: block; }
+  p { margin: 0; color: var(--muted); }
+  kbd { font: 14px ui-monospace, Consolas, monospace; background: #F0EEE6; border: 1px solid #DEDCD1; border-radius: 6px; padding: 1px 6px; }
+</style>
+</head>
+<body>
+<h1>Deadline Dash</h1>
+<canvas id="game" width="800" height="500"></canvas>
+<p><kbd>←</kbd> <kbd>→</kbd> move · <kbd>P</kbd> pause · <kbd>Space</kbd> start</p>
+<script>
+{
+  const W = 800, H = 500, GROUND = 450;
+  const COLORS = { ink: '#141413', ivory: '#FAF9F5', paper: '#F0EEE6', line: '#B0AEA5',
+                   clay: '#D97757', clayDark: '#A9502F', dim: '#9C9A92', off: '#4A4945' };
+  // Each level is faster and drops more assignments. A new level every 15 seconds, up to 3.
+  const LEVELS = [
+    { speed: 160, spawnEvery: 0.9, homeworkChance: 0.45 },
+    { speed: 230, spawnEvery: 0.7, homeworkChance: 0.55 },
+    { speed: 310, spawnEvery: 0.5, homeworkChance: 0.62 },
+  ];
+  const LEVEL_SECONDS = 15;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const keys = {};
+
+  let state = 'start';          // start, countdown, playing, paused, over
+  let player, score, lives, elapsed, spawnTimer, countdown, flash;
+  let items = [], popups = [];
+  let best = loadBest();
+
+  function loadBest() {
+    try { return Number(localStorage.getItem('deadline-dash-best')) || 0; } catch { return 0; }
+  }
+  function saveBest() {
+    try { localStorage.setItem('deadline-dash-best', String(best)); } catch {}
+  }
+
+  function reset() {
+    player = { x: W / 2, w: 44, speed: 420 };
+    items = []; popups = [];
+    score = 0; lives = 3; elapsed = 0; spawnTimer = 0; flash = 0;
+    countdown = 3;
+    state = 'countdown';
+  }
+
+  function level() { return Math.min(LEVELS.length - 1, Math.floor(elapsed / LEVEL_SECONDS)); }
+
+  function spawn() {
+    const L = LEVELS[level()];
+    const kind = Math.random() < L.homeworkChance ? 'homework' : 'coffee';
+    items.push({ kind, x: 40 + Math.random() * (W - 80), y: -30,
+                 speed: L.speed * (0.85 + Math.random() * 0.3),
+                 tilt: (Math.random() - 0.5) * 0.5 });
+  }
+
+  function update(dt) {
+    if (state === 'countdown') {
+      countdown -= dt;
+      if (countdown <= 0) state = 'playing';
+      return;
+    }
+    if (state !== 'playing') return;
+
+    elapsed += dt;
+    const dir = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+    player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, player.x + dir * player.speed * dt));
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) { spawn(); spawnTimer = LEVELS[level()].spawnEvery; }
+
+    for (const it of items) {
+      it.y += it.speed * dt;
+      const caught = it.y > GROUND - 70 && it.y < GROUND && Math.abs(it.x - player.x) < player.w / 2 + 20;
+      if (caught) {
+        it.done = true;
+        if (it.kind === 'coffee') {
+          score += 10;
+          popups.push({ text: '+10', x: it.x, y: it.y - 20, life: 0.8 });
+        } else {
+          lives -= 1; flash = 0.25;
+          popups.push({ text: '-1 life', x: it.x, y: it.y - 20, life: 0.8 });
+          if (lives <= 0) endGame();
+        }
+      } else if (it.y > H + 40) {
+        it.done = true;
+      }
+    }
+    items = items.filter(it => !it.done);
+    for (const p of popups) { p.life -= dt; p.y -= 40 * dt; }
+    popups = popups.filter(p => p.life > 0);
+    flash = Math.max(0, flash - dt);
+  }
+
+  function endGame() {
+    state = 'over';
+    if (score > best) { best = score; saveBest(); }
+  }
+
+  // Drawing
+  function drawCoffee(x, y) {
+    ctx.fillStyle = COLORS.clayDark; roundRect(x - 21, y - 26, 42, 8, 4);
+    ctx.fillStyle = COLORS.clay; roundRect(x - 18, y - 20, 36, 40, 6);
+    ctx.strokeStyle = COLORS.clay; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(x + 22, y - 2, 10, 0, Math.PI * 2); ctx.stroke();
+  }
+  function drawHomework(x, y, tilt) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
+    ctx.fillStyle = COLORS.paper; roundRect(-24, -30, 48, 60, 4);
+    ctx.strokeStyle = COLORS.line; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-14, -14); ctx.lineTo(14, -14);
+    ctx.moveTo(-14, -2); ctx.lineTo(14, -2);
+    ctx.moveTo(-14, 10); ctx.lineTo(4, 10);
+    ctx.stroke(); ctx.restore();
+  }
+  function drawPlayer(x) {
+    ctx.fillStyle = COLORS.ivory;
+    ctx.beginPath(); ctx.arc(x, GROUND - 58, 16, 0, Math.PI * 2); ctx.fill();
+    roundRect(x - 28, GROUND - 40, 56, 40, 16);
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+  }
+  function text(str, x, y, size, color, align = 'center') {
+    ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.fillText(str, x, y);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    if (flash > 0) { ctx.fillStyle = `rgba(217,119,87,${flash})`; ctx.fillRect(0, 0, W, H); }
+
+    // Ground
+    ctx.strokeStyle = COLORS.off; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(24, GROUND); ctx.lineTo(W - 24, GROUND); ctx.stroke();
+
+    for (const it of items) it.kind === 'coffee' ? drawCoffee(it.x, it.y) : drawHomework(it.x, it.y, it.tilt);
+    if (player) drawPlayer(player.x);
+    for (const p of popups) text(p.text, p.x, p.y, 22, p.text === '+10' ? COLORS.clay : COLORS.ivory);
+
+    // Score bar: score left, level in the middle, lives right
+    if (state !== 'start') {
+      text(`SCORE ${score}`, 28, 32, 22, COLORS.ivory, 'left');
+      text(`LEVEL ${level() + 1}`, W / 2, 32, 18, COLORS.dim);
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = i < lives ? COLORS.clay : COLORS.off;
+        ctx.beginPath(); ctx.arc(W - 100 + i * 32, 32, 10, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = 'rgba(20,20,19,0.6)';
+    if (state === 'start') {
+      ctx.fillRect(0, 0, W, H);
+      text('Deadline Dash', W / 2, 180, 52, COLORS.ivory);
+      text('Catch the coffee. Dodge the assignments.', W / 2, 240, 22, COLORS.dim);
+      text('Press Space to start', W / 2, 310, 24, COLORS.clay);
+      if (best) text(`Best: ${best}`, W / 2, 360, 20, COLORS.dim);
+    } else if (state === 'countdown') {
+      text(String(Math.ceil(countdown)), W / 2, H / 2 - 40, 96, COLORS.ivory);
+    } else if (state === 'paused') {
+      ctx.fillRect(0, 0, W, H);
+      text('Paused', W / 2, H / 2 - 20, 48, COLORS.ivory);
+      text('Press P to keep going', W / 2, H / 2 + 30, 22, COLORS.dim);
+    } else if (state === 'over') {
+      ctx.fillRect(0, 0, W, H);
+      text('Game over', W / 2, 170, 52, COLORS.ivory);
+      text(`Score ${score}   ·   Best ${best}`, W / 2, 240, 26, COLORS.dim);
+      text('Press Space to play again', W / 2, 310, 24, COLORS.clay);
+    }
+  }
+
+  // Keys
+  addEventListener('keydown', e => {
+    if (['ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
+    keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = true;
+    if (e.key === ' ' && (state === 'start' || state === 'over')) reset();
+    if (e.key.toLowerCase() === 'p') {
+      if (state === 'playing') state = 'paused';
+      else if (state === 'paused') state = 'playing';
+    }
+  });
+  addEventListener('keyup', e => { keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = false; });
+  // Pause automatically when the tab loses focus
+  addEventListener('blur', () => { if (state === 'playing') state = 'paused'; });
+
+  // Main loop
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
